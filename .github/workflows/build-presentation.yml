@@ -1,0 +1,33 @@
+name: Build SRE PowerPoint
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "presentation/**"
+      - ".github/workflows/build-presentation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install presentation dependency
+        run: pip install -r presentation/requirements.txt
+      - name: Generate PowerPoint
+        run: python presentation/build_deck.py
+      - name: Upload PowerPoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-path-sre-storm-review
+          path: presentation/dist/golden-path-sre-storm-review.pptx
+          if-no-files-found: error
+          retention-days: 30
