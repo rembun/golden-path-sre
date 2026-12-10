@@ -101,7 +101,9 @@ The local platform uses the following pinned Helm chart versions:
 |-----------|------------|-------------|
 | kube-prometheus-stack | 93.9.0 | Prometheus Operator v0.95.2 |
 | Prometheus | managed by kube-prometheus-stack | 3.16.0 |
-| Grafana | managed by kube-prometheus-stack | 13.3.1 |
+| Grafana | `http://grafana.sre.test:8080` with k3d; `http://grafana.sre.test` with existing k3s. User `admin`, password from `make grafana-password`. Dashboards → **availability-api · SLO** |
+| Booking dashboard | `http://booking-demo.sre.test:8080` with k3d; `http://booking-demo.sre.test` with existing k3s. |
+| Deploy booking dashboard independently | `make booking-dashboard` (requires the bookings namespace and API environment to exist). |
 | Alertmanager | managed by kube-prometheus-stack | 0.35.0 |
 | Tempo | 3.2.1 | 3.1.1 |
 | OpenTelemetry Collector | 0.178.2 | 0.163.2 |
@@ -151,12 +153,23 @@ Everything runs on your machine in Kubernetes (k3s), with the full observability
 Docker, kubectl, Helm 3, make, openssl, and [k3d](https://k3d.io) v5.9+ (not needed with an existing
 k3s). About 6 GB of free memory.
 
-**Hostnames:** the API and Grafana use `.test` hostnames (a reserved domain that never resolves on
-the internet). Add them to `/etc/hosts` once:
+**Hostnames:** the API, Grafana and booking dashboard use `.test` hostnames (a reserved domain
+that never resolves on the internet). Add the appropriate entry to your hosts file.
+
+For k3d running locally:
+
+```text
+127.0.0.1  api.sre.test grafana.sre.test booking-demo.sre.test
 ```
-127.0.0.1  api.sre.test grafana.sre.test
+
+For an existing k3s cluster, use the IP address of the k3s machine:
+
+```text
+192.168.11.128  api.sre.test grafana.sre.test booking-demo.sre.test
 ```
-If k3s runs on another machine, use that machine's IP instead of `127.0.0.1`.
+
+On Windows, edit `C:\Windows\System32\drivers\etc\hosts` as Administrator.
+On Linux, edit `/etc/hosts`.
 
 ```bash
 make up                  # k3s in Docker via k3d: cluster, secrets, observability, build, deploy, alerts
@@ -166,8 +179,10 @@ make status              # pods and URLs
 
 | What | How |
 |------|-----|
-| Call the API | `curl "http://api.sre.test:8080/venues/venue-001/availability?date=$(date -u -d tomorrow +%F)"` (port 80 with `RUNTIME=k3s`) |
-| Grafana | http://grafana.sre.test:8080, user `admin`, password from `make grafana-password`. Dashboards → **availability-api · SLO** |
+| Call the API | k3d: `http://api.sre.test:8080`; existing k3s: `http://api.sre.test`. Test with `curl "http://api.sre.test/venues/venue-001/availability?date=$(date -u +%F)"`. |
+| Grafana | `http://grafana.sre.test:8080` with k3d; `http://grafana.sre.test` with existing k3s. User `admin`, password from `make grafana-password`. Dashboards → **availability-api · SLO** |
+| Booking dashboard | `http://booking-demo.sre.test:8080` with k3d; `http://booking-demo.sre.test` with existing k3s. |
+| Deploy booking dashboard independently | `make booking-dashboard` (requires the bookings namespace and API environment to exist). |
 | Start the SLO from clean | Chaos and storm runs are most of a lab cluster's traffic, so the 30-day budget goes far below 0 after them (correct maths, not a bug). `make down && make up` starts a fresh 30 days |
 | Break the dependency | `make chaos MODE=outage` (also `slow`, `error`, `unauthorized`; back with `MODE=normal`) |
 | Load test | `make load SCENARIO=steady`, `peak` or `storm` (add `RATE_SCALE=0.5` on a small machine) |

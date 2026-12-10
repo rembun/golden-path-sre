@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden Path SRE - Booking Dashboard</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;margin:24px;background:#f3f5f8;color:#202833}
+.container{max-width:1150px;margin:auto}
+.panel{background:white;padding:20px;margin-bottom:18px;border-radius:9px;box-shadow:0 2px 8px #0001}
+.controls{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;gap:6px;font-size:14px}
+input{padding:10px;border:1px solid #ccd2da;border-radius:5px}
+button{padding:10px 14px;border:0;border-radius:5px;background:#155eef;color:white;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+table{width:100%;border-collapse:collapse}
+th,td{padding:11px;text-align:left;border-bottom:1px solid #e5e7eb}
+th{background:#f4f6f8}
+.available{color:#087443;font-weight:bold}
+.unavailable{color:#b42318;font-weight:bold}
+.small{color:#657080;font-size:13px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.metric{background:#f4f6f8;padding:14px;border-radius:6px;overflow-wrap:anywhere}
+.metric strong{display:block;margin-top:8px}
+.success{border-left:5px solid #087443}
+.error{border-left:5px solid #b42318}
+#message{white-space:pre-wrap}
+@media(max-width:650px){body{margin:10px}.panel{padding:12px}table{font-size:13px}th,td{padding:7px}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Golden Path SRE - Booking Dashboard</h1>
+<p class="small">Live availability, interactive booking holds and transaction evidence</p>
+
+<section class="panel">
+<h2>Booking search</h2>
+<div class="controls">
+  <label>Venue ID
+    <input id="venue" value="venue-001">
+  </label>
+  <label>Booking date
+    <input id="booking-date" type="date">
+  </label>
+  <button id="refresh-button">Load availability</button>
+</div>
+<p class="small">Availability refreshes automatically every 10 seconds.</p>
+</section>
+
+<section class="panel">
+<h2>Live system status</h2>
+<div class="metrics">
+  <div class="metric">API status<strong id="api-status">Connecting...</strong></div>
+  <div class="metric">Available slots<strong id="slot-count">—</strong></div>
+  <div class="metric">Venue<strong id="venue-display">venue-001</strong></div>
+  <div class="metric">Booking date<strong id="date-display">—</strong></div>
+</div>
+<p class="small">Last updated: <span id="last-updated">Not yet updated</span></p>
+</section>
+
+<section class="panel" id="result-panel">
+<h2>Booking transaction</h2>
+<p id="message">Choose an available slot and click Hold Slot to create a temporary booking hold.</p>
+<div id="transaction-details"></div>
+</section>
+
+<section class="panel">
+<h2>Available slots</h2>
+<p class="small">Times are displayed in UTC. A successful hold temporarily reserves the selected slot.</p>
+<div style="overflow-x:auto">
+<table>
+<thead><tr><th>Slot ID</th><th>Start (UTC)</th><th>End (UTC)</th><th>Status</th><th>Action</th></tr></thead>
+<tbody id="slots"><tr><td colspan="5">Loading...</td></tr></tbody>
+</table>
+</div>
+</section>
+
+<section class="panel">
+<h2>Browser session transaction history</h2>
+<p class="small">Holds created during this browser session.</p>
+<div id="history">No new transactions yet.</div>
+</section>
+</div>
+
+<script>
+const el = id => document.getElementById(id);
+let creatingHold = false;
+let transactions = [];
+
+function utcToday() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+el("booking-date").value = utcToday();
+
+function showMessage(message, type = "") {
+  el("message").textContent = message;
+  el("result-panel").className = "panel " + type;
+}
+
+function formatUtc(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value ?? "—");
+  return date.toLocaleString("en-GB", {
+    timeZone:"UTC", year:"numeric", month:"2-digit", day:"2-digit",
+    hour:"2-digit", minute:"2-digit", second:"2-digit"
+  }) + " UTC";
+}
+
+function displayTransaction(data, status) {
+  const details = el("transaction-details");
+  details.replaceChildren();
+
+  const fields = [
+    ["HTTP response", status + " — Created"],
+    ["Hold ID", data.hold_id],
+    ["Slot ID", data.slot_id],
+    ["Expires at", formatUtc(data.expires_at)]
+  ];
+
+  fields.forEach(([label, value]) => {
+    const p = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = label + ": ";
+    p.append(strong, document.createTextNode(String(value ?? "Not returned")));
+    details.appendChild(p);
+  });
+}
+
+function renderHistory() {
+  const history = el("history");
+  history.replaceChildren();
+
+  if (!transactions.length) {
+    history.textContent = "No new transactions yet.";
+    return;
+  }
+
+  transactions.forEach((tx, index) => {
+    const p = document.createElement("p");
+    p.textContent = `${index + 1}. Slot ${tx.slot_id} | Hold ID: ${tx.hold_id} | Expires: ${formatUtc(tx.expires_at)}`;
+    history.appendChild(p);
+  });
+}
+
+async function refreshAvailability() {
+  if (creatingHold) return;
+
+  const button = el("refresh-button");
+  const venue = el("venue").value.trim();
+  const date = el("booking-date").value;
+
+  if (!venue || !date) {
+    showMessage("Enter a venue ID and booking date.", "error");
+    return;
+  }
+
+  button.disabled = true;
+  el("api-status").textContent = "Fetching...";
+  el("venue-display").textContent = venue;
+  el("date-display").textContent = date;
+
+  try {
+    const url = `/api/venues/${encodeURIComponent(venue)}/availability?date=${encodeURIComponent(date)}`;
+    const response = await fetch(url, {cache:"no-store"});
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error("HTTP " + response.status + ": " + JSON.stringify(data));
+    }
+
+    const slots = data.slots || [];
+    el("api-status").textContent = "Connected — HTTP " + response.status;
+    el("slot-count").textContent = slots.length;
+    el("last-updated").textContent = new Date().toLocaleString();
+
+    const tbody = el("slots");
+    tbody.replaceChildren();
+
+    if (!slots.length) {
+      const row = tbody.insertRow();
+      const cell = row.insertCell();
+      cell.colSpan = 5;
+      cell.textContent = "No available slots for this date.";
+    }
+
+    slots.forEach(slot => {
+      const row = tbody.insertRow();
+      row.insertCell().textContent = slot.slot_id;
+      row.insertCell().textContent = formatUtc(slot.starts_at);
+      row.insertCell().textContent = formatUtc(slot.ends_at);
+
+      const statusCell = row.insertCell();
+      statusCell.textContent = "AVAILABLE";
+      statusCell.className = "available";
+
+      const actionCell = row.insertCell();
+      const holdButton = document.createElement("button");
+      holdButton.textContent = "Hold Slot";
+      holdButton.disabled = creatingHold;
+      holdButton.addEventListener("click", () => createHold(Number(slot.slot_id), holdButton));
+      actionCell.appendChild(holdButton);
+    });
+  } catch (error) {
+    el("api-status").textContent = "Unavailable";
+    el("slot-count").textContent = "—";
+    showMessage("Could not retrieve availability: " + error.message, "error");
+
+    const tbody = el("slots");
+    tbody.replaceChildren();
+    const row = tbody.insertRow();
+    const cell = row.insertCell();
+    cell.colSpan = 5;
+    cell.textContent = "Availability could not be loaded. Check the API and try again.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function createHold(slotId, button) {
+  if (creatingHold) return;
+
+  creatingHold = true;
+  button.disabled = true;
+  button.textContent = "Creating hold...";
+  showMessage("Submitting hold request for slot " + slotId + "...");
+
+  try {
+    const venue = el("venue").value.trim();
+    const response = await fetch(`/api/venues/${encodeURIComponent(venue)}/holds`, {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({slot_id:slotId}),
+      cache:"no-store"
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (response.status === 201) {
+      transactions.unshift(data);
+      showMessage("HOLD CREATED SUCCESSFULLY — slot " + slotId, "success");
+      displayTransaction(data, response.status);
+      renderHistory();
+    } else if (response.status === 409) {
+      showMessage("CONFLICT — this slot is no longer available.\n" + JSON.stringify(data), "error");
+    } else {
+      showMessage("HOLD REQUEST FAILED — HTTP " + response.status + "\n" + JSON.stringify(data), "error");
+    }
+  } catch (error) {
+    showMessage("Could not complete the hold request: " + error.message, "error");
+  } finally {
+    creatingHold = false;
+    await refreshAvailability();
+  }
+}
+
+el("refresh-button").addEventListener("click", refreshAvailability);
+el("venue").addEventListener("change", refreshAvailability);
+el("booking-date").addEventListener("change", refreshAvailability);
+
+refreshAvailability();
+setInterval(refreshAvailability, 10000);
+</script>
+</body>
+</html>

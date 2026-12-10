@@ -4,7 +4,7 @@
 #   make down               remove everything this repo created
 # Prerequisites: docker, kubectl, helm, openssl, plus k3d for the default runtime (see README).
 
-RUNTIME   ?= k3d
+RUNTIME   ?= k3s
 CLUSTER   := golden-path
 NS_APP    := bookings
 NS_OBS    := observability
@@ -15,12 +15,16 @@ OTEL_VERSION  := 0.178.2
 
 .PHONY: up cluster namespaces secrets platform build deploy alerts dashboards status test chaos load evidence grafana-password down
 
-up: cluster secrets platform build deploy alerts dashboards status
+up: cluster secrets platform build deploy booking-dashboard alerts dashboards status
 
 ifeq ($(RUNTIME),k3s)
 INGRESS_PORT := 80
+BOOKING_INGRESS_URL ?= http://$(BOOKING_INGRESS_IP)
+BOOKING_DASHBOARD_URL ?= http://booking-demo.sre.test
 else
 INGRESS_PORT := 8080
+BOOKING_INGRESS_URL ?= http://127.0.0.1:$(INGRESS_PORT)
+BOOKING_DASHBOARD_URL ?= http://booking-demo.sre.test:$(INGRESS_PORT)
 endif
 
 cluster:
@@ -38,12 +42,15 @@ namespaces:
 secrets: namespaces
 	./scripts/bootstrap-secrets.sh
 
-platform: namespaces
+platform: secrets
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
 	helm repo add grafana-community https://grafana-community.github.io/helm-charts --force-update
 	helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts --force-update
 	helm upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
-	  -n $(NS_OBS) -f platform/helm/kube-prometheus-stack.values.yaml --wait --timeout 10m
+	  -n $(NS_OBS) -f platform/helm/kube-prometheus-stack.values.yaml --wait --timeout 10m --hide-notes
+	@echo
+	@echo "Grafana admin password retrieval command:"
+	@echo 'kubectl --namespace $(NS_OBS) get secrets grafana-admin -o jsonpath="{.data.admin-password}" | base64 -d; echo'
 	helm upgrade --install tempo grafana-community/tempo --version $(TEMPO_VERSION) \
 	  -n $(NS_OBS) -f platform/helm/tempo.values.yaml --wait --timeout 5m
 	helm upgrade --install otel-collector open-telemetry/opentelemetry-collector --version $(OTEL_VERSION) \
@@ -75,12 +82,12 @@ deploy:
 	kubectl -n $(NS_APP) rollout status deployment/availability-api --timeout=180s
 
 # SLO rules (generated from kit/slo/<service>.yaml) and cause-based alerts.
-alerts:
+alerts: slo-generate
 	kubectl apply -f platform/alerts/generated/ -f platform/alerts/availability-alerts.yaml
 
 # Grafana dashboards (generated from kit/slo/<service>.yaml). Grafana picks them up within
 # about a minute: Dashboards -> "availability-api · SLO".
-dashboards:
+dashboards: slo-generate
 	kubectl apply -f platform/dashboards/generated/
 
 status:
@@ -88,7 +95,7 @@ status:
 	@echo
 	@echo "API:     curl 'http://api.sre.test:$(INGRESS_PORT)/venues/venue-001/availability?date=$$(date -u +%F)'"
 	@echo "Grafana: http://grafana.sre.test:$(INGRESS_PORT)  (user admin, password: make grafana-password)"
-	@echo "(needs '127.0.0.1 api.sre.test grafana.sre.test' in /etc/hosts; see README)"
+	@echo "(add api.sre.test, grafana.sre.test and booking-demo.sre.test to your hosts file; see README)"
 
 # Unit and integration tests against a throwaway PostgreSQL container.
 test:
@@ -129,7 +136,7 @@ evidence:
 	./scripts/capture-alert-evidence.sh
 
 grafana-password:
-	@grep GRAFANA_ADMIN_PASSWORD .env.local | cut -d= -f2
+	@kubectl --namespace $(NS_OBS) get secrets grafana-admin -o jsonpath="{.data.admin-password}" | base64 -d; echo
 
 down:
 ifeq ($(RUNTIME),k3s)
@@ -179,3 +186,35 @@ slo-deploy: slo-generate
 # The golden-path policy gate: the same check the pipeline runs.
 policy: slo-setup
 	$(PYTHON) kit/pipeline/policy_check.py --manifests deploy --slo-dir kit/slo
+.PHONY: booking-dashboard
+
+# Booking dashboard: publish the browser UI and deploy its NGINX resources.
+BOOKING_NS ?= bookings
+BOOKING_INGRESS_IP ?= 192.168.11.128
+
+booking-dashboard:
+	@echo "===== PUBLISHING BOOKING DASHBOARD ====="
+	kubectl create configmap booking-demo-page \
+		-n $(BOOKING_NS) \
+		--from-file=index.html=deploy/booking-dashboard/index.html \
+		--dry-run=client -o yaml | kubectl apply -f -
+	kubectl apply -f deploy/booking-dashboard/nginx-configmap.yaml
+	kubectl apply -f deploy/booking-dashboard/deployment.yaml
+	kubectl apply -f deploy/booking-dashboard/service.yaml
+	kubectl apply -f deploy/booking-dashboard/ingress.yaml
+	kubectl rollout restart deployment/booking-demo-nginx -n $(BOOKING_NS)
+	kubectl rollout status deployment/booking-demo-nginx -n $(BOOKING_NS) --timeout=120s
+	@echo "===== VERIFYING BOOKING DASHBOARD ====="
+		@echo "Waiting for dashboard route to become reachable..."
+		@for attempt in $$(seq 1 30); do \
+			if curl -fsS -H "Host: booking-demo.sre.test" $(BOOKING_INGRESS_URL)/ -o /tmp/booking-dashboard-check.html 2>/dev/null && grep -q "Golden Path SRE - Booking Dashboard" /tmp/booking-dashboard-check.html; then \
+				echo "Dashboard is reachable."; \
+				exit 0; \
+			fi; \
+			echo "Attempt $$attempt/30: route not ready; retrying in 2 seconds..."; \
+			sleep 2; \
+		done; \
+		echo "ERROR: Dashboard did not become reachable within 60 seconds."; \
+		exit 1
+	@echo "Dashboard deployed successfully."
+	@echo "Open: $(BOOKING_DASHBOARD_URL)"

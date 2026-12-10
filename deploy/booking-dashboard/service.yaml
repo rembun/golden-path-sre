@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: booking-demo-nginx
+  namespace: bookings
+spec:
+  type: ClusterIP
+  selector:
+    app: booking-demo-nginx
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
