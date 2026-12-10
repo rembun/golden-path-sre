@@ -42,12 +42,15 @@ namespaces:
 secrets: namespaces
 	./scripts/bootstrap-secrets.sh
 
-platform: namespaces
+platform: secrets
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
 	helm repo add grafana-community https://grafana-community.github.io/helm-charts --force-update
 	helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts --force-update
 	helm upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
-	  -n $(NS_OBS) -f platform/helm/kube-prometheus-stack.values.yaml --wait --timeout 10m
+	  -n $(NS_OBS) -f platform/helm/kube-prometheus-stack.values.yaml --wait --timeout 10m --hide-notes
+	@echo
+	@echo "Grafana admin password retrieval command:"
+	@echo 'kubectl --namespace $(NS_OBS) get secrets grafana-admin -o jsonpath="{.data.admin-password}" | base64 -d; echo'
 	helm upgrade --install tempo grafana-community/tempo --version $(TEMPO_VERSION) \
 	  -n $(NS_OBS) -f platform/helm/tempo.values.yaml --wait --timeout 5m
 	helm upgrade --install otel-collector open-telemetry/opentelemetry-collector --version $(OTEL_VERSION) \
@@ -133,7 +136,7 @@ evidence:
 	./scripts/capture-alert-evidence.sh
 
 grafana-password:
-	@grep GRAFANA_ADMIN_PASSWORD .env.local | cut -d= -f2
+	@kubectl --namespace $(NS_OBS) get secrets grafana-admin -o jsonpath="{.data.admin-password}" | base64 -d; echo
 
 down:
 ifeq ($(RUNTIME),k3s)
