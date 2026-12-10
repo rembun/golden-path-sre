@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: booking-demo-nginx
   namespace: bookings
+  labels:
+    app.kubernetes.io/name: booking-demo-nginx
 spec:
   replicas: 1
   selector:
@@ -12,14 +14,47 @@ spec:
     metadata:
       labels:
         app: booking-demo-nginx
+        app.kubernetes.io/name: booking-demo-nginx
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
       containers:
       - name: nginx
-        image: nginx:1.27-alpine
+        image: nginxinc/nginx-unprivileged:1.27-alpine
         imagePullPolicy: IfNotPresent
         ports:
         - name: http
-          containerPort: 80
+          containerPort: 8080
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
         volumeMounts:
         - name: nginx-config
           mountPath: /etc/nginx/conf.d/default.conf

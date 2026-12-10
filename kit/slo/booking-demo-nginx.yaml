@@ -1,0 +1,30 @@
+service: booking-demo-nginx
+namespace: bookings
+prometheus_job: bookings/availability-api
+
+runbook_url: https://github.com/rembun/golden-path-sre/blob/main/docs/runbooks/dependency-failure.md
+
+slo:
+  name: booking-dashboard-api-availability
+  description: Booking dashboard API requests succeed within 300 milliseconds
+  target: 0.9985
+  window: 30d
+
+sli:
+  histogram: http_server_request_duration_seconds
+  latency_threshold_seconds: 0.3
+  bad_status_regex: "5.."
+
+burn_rate_alerts:
+  - short_window: 5m
+    long_window: 1h
+    burn_rate: 14.4
+  - short_window: 30m
+    long_window: 6h
+    burn_rate: 6
+  - short_window: 2h
+    long_window: 24h
+    burn_rate: 3
+  - short_window: 6h
+    long_window: 3d
+    burn_rate: 1
