@@ -4,7 +4,7 @@
 #   make down               remove everything this repo created
 # Prerequisites: docker, kubectl, helm, openssl, plus k3d for the default runtime (see README).
 
-RUNTIME   ?= k3d
+RUNTIME   ?= k3s
 CLUSTER   := golden-path
 NS_APP    := bookings
 NS_OBS    := observability
@@ -82,12 +82,12 @@ deploy:
 	kubectl -n $(NS_APP) rollout status deployment/availability-api --timeout=180s
 
 # SLO rules (generated from kit/slo/<service>.yaml) and cause-based alerts.
-alerts:
+alerts: slo-generate
 	kubectl apply -f platform/alerts/generated/ -f platform/alerts/availability-alerts.yaml
 
 # Grafana dashboards (generated from kit/slo/<service>.yaml). Grafana picks them up within
 # about a minute: Dashboards -> "availability-api · SLO".
-dashboards:
+dashboards: slo-generate
 	kubectl apply -f platform/dashboards/generated/
 
 status:
@@ -205,6 +205,16 @@ booking-dashboard:
 	kubectl rollout restart deployment/booking-demo-nginx -n $(BOOKING_NS)
 	kubectl rollout status deployment/booking-demo-nginx -n $(BOOKING_NS) --timeout=120s
 	@echo "===== VERIFYING BOOKING DASHBOARD ====="
-	curl -fsS -H "Host: booking-demo.sre.test" $(BOOKING_INGRESS_URL)/ | grep -q "Golden Path SRE - Booking Dashboard"
+		@echo "Waiting for dashboard route to become reachable..."
+		@for attempt in $$(seq 1 30); do \
+			if curl -fsS -H "Host: booking-demo.sre.test" $(BOOKING_INGRESS_URL)/ -o /tmp/booking-dashboard-check.html 2>/dev/null && grep -q "Golden Path SRE - Booking Dashboard" /tmp/booking-dashboard-check.html; then \
+				echo "Dashboard is reachable."; \
+				exit 0; \
+			fi; \
+			echo "Attempt $$attempt/30: route not ready; retrying in 2 seconds..."; \
+			sleep 2; \
+		done; \
+		echo "ERROR: Dashboard did not become reachable within 60 seconds."; \
+		exit 1
 	@echo "Dashboard deployed successfully."
 	@echo "Open: $(BOOKING_DASHBOARD_URL)"
