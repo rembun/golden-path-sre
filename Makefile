@@ -15,12 +15,16 @@ OTEL_VERSION  := 0.178.2
 
 .PHONY: up cluster namespaces secrets platform build deploy alerts dashboards status test chaos load evidence grafana-password down
 
-up: cluster secrets platform build deploy alerts dashboards status
+up: cluster secrets platform build deploy booking-dashboard alerts dashboards status
 
 ifeq ($(RUNTIME),k3s)
 INGRESS_PORT := 80
+BOOKING_INGRESS_URL ?= http://$(BOOKING_INGRESS_IP)
+BOOKING_DASHBOARD_URL ?= http://booking-demo.sre.test
 else
 INGRESS_PORT := 8080
+BOOKING_INGRESS_URL ?= http://127.0.0.1:$(INGRESS_PORT)
+BOOKING_DASHBOARD_URL ?= http://booking-demo.sre.test:$(INGRESS_PORT)
 endif
 
 cluster:
@@ -88,7 +92,7 @@ status:
 	@echo
 	@echo "API:     curl 'http://api.sre.test:$(INGRESS_PORT)/venues/venue-001/availability?date=$$(date -u +%F)'"
 	@echo "Grafana: http://grafana.sre.test:$(INGRESS_PORT)  (user admin, password: make grafana-password)"
-	@echo "(needs '127.0.0.1 api.sre.test grafana.sre.test' in /etc/hosts; see README)"
+	@echo "(add api.sre.test, grafana.sre.test and booking-demo.sre.test to your hosts file; see README)"
 
 # Unit and integration tests against a throwaway PostgreSQL container.
 test:
@@ -179,3 +183,25 @@ slo-deploy: slo-generate
 # The golden-path policy gate: the same check the pipeline runs.
 policy: slo-setup
 	$(PYTHON) kit/pipeline/policy_check.py --manifests deploy --slo-dir kit/slo
+.PHONY: booking-dashboard
+
+# Booking dashboard: publish the browser UI and deploy its NGINX resources.
+BOOKING_NS ?= bookings
+BOOKING_INGRESS_IP ?= 192.168.11.128
+
+booking-dashboard:
+	@echo "===== PUBLISHING BOOKING DASHBOARD ====="
+	kubectl create configmap booking-demo-page \
+		-n $(BOOKING_NS) \
+		--from-file=index.html=deploy/booking-dashboard/index.html \
+		--dry-run=client -o yaml | kubectl apply -f -
+	kubectl apply -f deploy/booking-dashboard/nginx-configmap.yaml
+	kubectl apply -f deploy/booking-dashboard/deployment.yaml
+	kubectl apply -f deploy/booking-dashboard/service.yaml
+	kubectl apply -f deploy/booking-dashboard/ingress.yaml
+	kubectl rollout restart deployment/booking-demo-nginx -n $(BOOKING_NS)
+	kubectl rollout status deployment/booking-demo-nginx -n $(BOOKING_NS) --timeout=120s
+	@echo "===== VERIFYING BOOKING DASHBOARD ====="
+	curl -fsS -H "Host: booking-demo.sre.test" $(BOOKING_INGRESS_URL)/ | grep -q "Golden Path SRE - Booking Dashboard"
+	@echo "Dashboard deployed successfully."
+	@echo "Open: $(BOOKING_DASHBOARD_URL)"
